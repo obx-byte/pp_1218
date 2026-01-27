@@ -1103,47 +1103,57 @@ class Operator(QWidget):
         if not ret:
             return None
         return frame
-
     def on_socket_data(self, msg):
-        msg = msg.strip()
-        print("Socket accepted:", repr(msg), "LEN:", len(msg))
+        import re
 
-        # ---------- BASIC VALIDATION ----------
-        if msg.startswith("OK") or msg in ("ER", "0", "", "READY", "PASS"):
+        msg = msg.strip().replace("\x00", "")
+
+        # ---------- IGNORE JUNK SOCKET DATA ----------
+        IGNORE_SET = {"OK", "ER", "READY", "PASS", "0", ""}
+        if msg.upper() in IGNORE_SET:
             print("IGNORED SOCKET MSG:", msg)
             return
 
-        # ---------- PARSE ----------
+        # ---------- CLEAN MESSAGE ----------
+        msg = re.sub(r'[^A-Za-z0-9]', '', msg)
+
+        # ---------- SPLIT DATA ----------
+        batch_code = msg[:4]   # First 4 chars = batch
+        part_no = msg[4:]      # Remaining = part no (letters + digits)
+
+        print("Socket parsed → Batch:", batch_code, "Part:", part_no)
+
+        # ---------- STATIC DATA ----------
         charge = "A7152693506002"
-        batch_code = msg[:4]
-        part_no = msg[4:7]
         vendor_code = "16099680"
 
+        # ---------- WAIT IF WO SCREEN ----------
         if self.wo.isVisible():
             return
 
+        # ---------- REQUIRE BATCH ----------
         if not batch_code.strip():
             TextToast("Batch number is missing", self).show_bottom()
             return
 
-        # ---------- SHOW INPUTS ONLY AFTER WO ----------
+        # ---------- SHOW INPUTS ----------
         if self.wo.isHidden():
             self.wo_done()
         else:
             print("Waiting for Work Order entry")
             return
 
-        # ---------- FILL INPUTS (FOR BOTH CASES) ----------
+        # ---------- FILL INPUTS ----------
         self.inputs["charge"][1].setText(charge)
-        self.inputs["serial"][1].setText(part_no)
         self.inputs["unique"][1].setText(batch_code)
+        self.inputs["serial"][1].setText(part_no)
         self.inputs["Vendor Code"][1].setText(vendor_code)
 
         self.inputs["unique"][1].setFocus()
 
+        # ---------- DUPLICATE CHECK ----------
         if batch_serial_exists(batch_code, part_no):
             self.duplicate_detected = True
-
             self.highlight_batch_serial_red()
 
             TextToast(
@@ -1156,10 +1166,10 @@ class Operator(QWidget):
 
         # ---------- NORMAL FLOW ----------
         self.duplicate_detected = False
-        # lock socket ONLY when inputs valid
-        if len(batch_code) == 4 and len(part_no) == 3:
-            if self.socket_thread:
-                self.socket_thread.pause()
+
+        # Pause socket once valid batch+part received
+        if self.socket_thread:
+            self.socket_thread.pause()
 
     def bind_enter_keys(self):
         for _, le, _ in self.inputs.values():
