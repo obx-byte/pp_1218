@@ -5,12 +5,13 @@ import sys
 import tempfile
 from datetime import datetime, time
 
+
 import cv2
 import psycopg2
 from openpyxl import Workbook
 from openpyxl.drawing.image import Image as XLImage
 from openpyxl.styles import Font, PatternFill
-from PySide6.QtCore import QDate, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QDate, Qt, QThread, QTimer, Signal,QElapsedTimer
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -60,6 +61,20 @@ DB = dict(
 TABLE = "camera_inspection"
 last_data = None
 
+
+def compress_image_bytes(img_bytes, max_size=(280, 180)):
+        import cv2
+        import numpy as np
+
+        arr = np.frombuffer(img_bytes, dtype=np.uint8)
+        img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+
+        if img is None:
+            return None
+
+        img = cv2.resize(img, max_size)
+        _, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 60])
+        return buf.tobytes()
 
 
 
@@ -112,21 +127,15 @@ class FHVSocketThread(QThread):
         self.conn = None
 
     def run(self):
-        self._create_server()
+        
+        try:
+            self._create_server()
+            self.conn, addr = self.server.accept()
+            self._configure_conn(self.conn)
+            self._handle_client(self.conn)
+        except Exception as e:
+            print("Socket error:", e)
 
-        while self.running:
-            try:
-                print(" Waiting for camera connection...")
-                self.conn, addr = self.server.accept()
-                print(" Camera connected:", addr)
-
-                self._configure_conn(self.conn)
-                self._handle_client(self.conn)
-
-            except Exception as e:
-                print(" Accept error:", e)
-                self._close_conn()
-                self.msleep(1000)
 
     # ---------------- INTERNAL ----------------
 
@@ -164,7 +173,8 @@ class FHVSocketThread(QThread):
                 msg = data.decode("ascii", errors="ignore").strip()
                 msg = msg.replace("\x00", "")
 
-                if msg in ("ER", "OK", "0"):
+                if msg.startswith("OK") or msg in ("ER", "0", "", "READY", "PASS"):
+                    print("IGNORED SOCKET MSG:", msg)
                     continue
 
                 print(msg)
@@ -300,17 +310,91 @@ def save_record(data, status, img_bytes, front_img, back_img):
 
 
 # ================= DB FETCH =================
-def fetch_report(from_dt, to_dt, status, unique_no=None, limit=None, offset=None):
+def fetch_report(from_dt, to_dt, status, unique_no=None, limit=None, offset=None,
+                 serial_prefix="ALL"):
+
     conn = psycopg2.connect(**DB)
     cur = conn.cursor()
 
     q = f"""
         SELECT employee_id, work_order, charge_no,
                serial_no, part_no, unique_no,
-               image,front_image, back_image, status, time
+               image, front_image, back_image, status, time
         FROM {TABLE}
         WHERE time BETWEEN %s AND %s
     """
+    params = [from_dt, to_dt]
+
+    # STATUS FILTER
+    if status != "ALL":
+        q += " AND status = %s"
+        params.append(status)
+
+    # BATCH SEARCH FILTER
+    if unique_no:
+        q += " AND unique_no ILIKE %s"
+        params.append(f"%{unique_no}%")
+
+    # SERIAL PREFIX FILTER (A25, B25, etc.)
+    if serial_prefix != "ALL":
+        q += " AND serial_no ILIKE %s"
+        params.append(f"{serial_prefix}%")
+
+    # KEEP TIME ORDER ONLY
+    q += " ORDER BY time DESC"
+
+    # PAGINATION
+    if limit is not None:
+        q += " LIMIT %s OFFSET %s"
+        params.extend([limit, offset])
+
+    cur.execute(q, params)
+    rows = cur.fetchall()
+
+    # -------- COUNT QUERY --------
+    count_q = f"""
+        SELECT COUNT(*)
+        FROM {TABLE}
+        WHERE time BETWEEN %s AND %s
+    """
+    count_params = [from_dt, to_dt]
+
+    if status != "ALL":
+        count_q += " AND status = %s"
+        count_params.append(status)
+
+    if unique_no:
+        count_q += " AND unique_no ILIKE %s"
+        count_params.append(f"%{unique_no}%")
+
+    if serial_prefix != "ALL":
+        count_q += " AND serial_no ILIKE %s"
+        count_params.append(f"{serial_prefix}%")
+
+    cur.execute(count_q, count_params)
+    total = cur.fetchone()[0]
+
+    cur.close()
+    conn.close()
+
+    return rows, total
+
+
+
+
+
+def stream_report(from_dt, to_dt, status, unique_no=None, batch_size=500):
+    conn = psycopg2.connect(**DB)
+    cur = conn.cursor(name="huge_export")
+
+    q = f"""
+        SELECT employee_id, work_order, charge_no,
+               serial_no, part_no, unique_no,
+               image, front_image, back_image, status, time
+        FROM {TABLE}
+        WHERE time BETWEEN %s AND %s
+    """
+
     params = [from_dt, to_dt]
 
     if status != "ALL":
@@ -323,35 +407,17 @@ def fetch_report(from_dt, to_dt, status, unique_no=None, limit=None, offset=None
 
     q += " ORDER BY time DESC"
 
-    if limit is not None:
-        q += " LIMIT %s OFFSET %s"
-        params.extend([limit, offset])
-
     cur.execute(q, params)
-    rows = cur.fetchall()
 
-    # total count
-    count_q = f"""
-        SELECT COUNT(*)
-        FROM {TABLE}
-        WHERE time BETWEEN %s AND %s
-    """
-    count_params = [from_dt, to_dt]
-
-    if status != "ALL":
-        count_q += " AND status=%s"
-        count_params.append(status)
-
-    if unique_no:
-        count_q += " AND unique_no ILIKE %s"
-        count_params.append(f"%{unique_no}%")
-
-    cur.execute(count_q, count_params)
-    total = cur.fetchone()[0]
+    while True:
+        rows = cur.fetchmany(batch_size)
+        if not rows:
+            break
+        yield rows
 
     cur.close()
     conn.close()
-    return rows, total
+
 
 
 def get_home_counts():
@@ -1030,8 +1096,8 @@ class Operator(QWidget):
         print("Socket accepted:", repr(msg), "LEN:", len(msg))
 
         # ---------- BASIC VALIDATION ----------
-        if not msg or msg in ("ER", "OK", "0"):
-            TextToast("Batch number is missing", self).show_bottom()
+        if msg.startswith("OK") or msg in ("ER", "0", "", "READY", "PASS"):
+            print("IGNORED SOCKET MSG:", msg)
             return
 
         # ---------- PARSE ----------
@@ -1267,6 +1333,128 @@ class Operator(QWidget):
             self.socket_thread.pause()
 
 
+
+class HugeExcelExportThread(QThread):
+    progress = Signal(int)
+    done = Signal(str)
+    error = Signal(str)
+
+    def __init__(self, from_dt, to_dt, status, unique_text, path):
+        super().__init__()
+        self.from_dt = from_dt
+        self.to_dt = to_dt
+        self.status = status
+        self.unique_text = unique_text
+        self.path = path
+
+    def run(self):
+        try:
+            import tempfile
+            from openpyxl import Workbook
+            from openpyxl.drawing.image import Image as XLImage
+
+            wb = Workbook(write_only=False)
+            ws = wb.active
+            ws.title = "Inspection Report"
+
+            # ✅ HEADERS — NO PATH COLUMNS
+            headers = [
+                "Employee ID", "Work Order", "Charge No",
+                "Serial No", "Vendor Code", "Batch No",
+                "Status", "Date", "Time",
+                "Color Image", "Front Image", "Back Image"
+            ]
+            ws.append(headers)
+
+            row_no = 2
+            total = 0
+
+            for chunk in stream_report(self.from_dt, self.to_dt, self.status, self.unique_text):
+                for r in chunk:
+                    total += 1
+
+                    ws.append([
+                        r[0], r[1], r[2], r[3], r[4], r[5],
+                        r[9],
+                        r[10].strftime("%Y-%m-%d") if r[10] else "",
+                        r[10].strftime("%H:%M:%S") if r[10] else "",
+                        "", "", ""
+                    ])
+
+                    # ✅ EMBED THUMBNAILS ONLY (NO SAVING)
+                    def add_thumb(img_bytes, col):
+                        if not img_bytes:
+                            return
+                        thumb = compress_image_bytes(img_bytes)
+                        if not thumb:
+                            return
+
+                        with tempfile.NamedTemporaryFile(delete=False, suffix=".jpg") as tmp:
+                            tmp.write(thumb)
+                            tmp_path = tmp.name
+
+                        img = XLImage(tmp_path)
+                        img.width = 120
+                        img.height = 80
+                        ws.add_image(img, f"{col}{row_no}")
+
+                    add_thumb(r[6], "J")  # Color
+                    add_thumb(r[7], "K")  # Front
+                    add_thumb(r[8], "L")  # Back
+
+                    ws.row_dimensions[row_no].height = 80
+                    row_no += 1
+
+                    if total % 200 == 0:
+                        self.progress.emit(total)
+
+            wb.save(self.path)
+            self.done.emit(self.path)
+
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            self.error.emit(str(e))
+
+
+class ExportToast(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.Tool | Qt.WindowStaysOnTopHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+
+        self.label = QLabel("Exporting... 0 rows | 0.0s")
+        self.label.setStyleSheet("""
+            QLabel {
+                background:#1565c0;
+                color:white;
+                padding:12px 18px;
+                border-radius:12px;
+                font-size:14px;
+                font-weight:bold;
+            }
+        """)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.label)
+
+        self.adjustSize()
+
+    def show_top_right(self):
+        screen = QApplication.primaryScreen().availableGeometry()
+        self.move(
+            screen.right() - self.width() - 20,
+            screen.top() + 20
+        )
+        self.show()
+
+    def update_text(self, text):
+        self.label.setText(text)
+        self.adjustSize()
+
+
+
 # ================= REPORT =================
 class Report(QWidget):
     def __init__(self):
@@ -1300,6 +1488,11 @@ class Report(QWidget):
         left.addWidget(QLabel("Batch Number"))
         self.search_unique = QLineEdit()
         left.addWidget(self.search_unique)
+        left.addWidget(QLabel("Serial Starts With"))
+        self.serial_prefix = QComboBox()
+        self.serial_prefix.addItem("ALL")
+        left.addWidget(self.serial_prefix)
+
 
         right = QHBoxLayout()
         self.btn_excel = QPushButton("Export Excel")
@@ -1364,6 +1557,8 @@ class Report(QWidget):
 
         # ---------- SIGNALS ----------
         self.from_dt.dateChanged.connect(self.on_filter_changed)
+        self.serial_prefix.currentIndexChanged.connect(self.on_filter_changed)
+
         self.to_dt.dateChanged.connect(self.on_filter_changed)
         self.status.currentIndexChanged.connect(self.on_filter_changed)
 
@@ -1374,6 +1569,39 @@ class Report(QWidget):
         self.btn_excel.clicked.connect(self.export_excel)
 
         self.load()
+        self.load_serial_prefixes()
+
+
+
+
+
+    def load_serial_prefixes(self):
+        conn = psycopg2.connect(**DB)
+        cur = conn.cursor()
+
+        cur.execute(f"""
+            SELECT DISTINCT UPPER(LEFT(REGEXP_REPLACE(serial_no, '[^A-Za-z0-9]', '', 'g'), 1))
+            FROM {TABLE}
+            WHERE serial_no IS NOT NULL
+            AND LENGTH(TRIM(serial_no)) > 0
+            AND UPPER(LEFT(REGEXP_REPLACE(serial_no, '[^A-Za-z0-9]', '', 'g'), 1)) ~ '^[A-Z]$'
+            ORDER BY UPPER(LEFT(REGEXP_REPLACE(serial_no, '[^A-Za-z0-9]', '', 'g'), 1))
+        """)
+
+        self.serial_prefix.clear()
+        self.serial_prefix.addItem("ALL")
+
+        rows = cur.fetchall()
+        print("DEBUG PREFIXES:", rows)  # <-- debug output
+
+        for (prefix,) in rows:
+            if prefix:
+                self.serial_prefix.addItem(prefix)
+
+        cur.close()
+        conn.close()
+
+
 
     def on_search_text_changed(self, text):
         # restart debounce timer on each key press
@@ -1451,8 +1679,14 @@ class Report(QWidget):
         offset = (self.current_page - 1) * self.page_size
 
         rows, self.total_rows = fetch_report(
-            f, t, self.status.currentText(), unique_text, self.page_size, offset
-        )
+                f, t,
+                self.status.currentText(),
+                unique_text,
+                self.page_size,
+                offset,
+                self.serial_prefix.currentText()
+)
+
 
         for r in rows:
             row = self.table.rowCount()
@@ -1557,80 +1791,51 @@ class Report(QWidget):
         if not path.lower().endswith(".xlsx"):
             path += ".xlsx"
 
-        wb = Workbook()
-        ws = wb.active
-        ws.title = "Inspection Report"
-
-        headers = [
-            "Employee ID",
-            "Work Order",
-            "Charge No",
-            "Serial No",
-            "Vendor Code",
-            "Batch No",
-            "Status",
-            "Date",
-            "Time",
-            "Color Image",
-            "Front MPI",
-            "Back MPI",
-        ]
-        ws.append(headers)
-
         f = datetime.combine(self.from_dt.date().toPython(), time.min)
         t = datetime.combine(self.to_dt.date().toPython(), time.max)
         unique_text = self.search_unique.text().strip()
 
-        rows, _ = fetch_report(f, t, self.status.currentText(), unique_text)
+        # Start timer
+        self.export_timer = QElapsedTimer()
+        self.export_timer.start()
 
-        row_no = 2
+        # Show floating toast
+        self.export_toast = ExportToast(self)
+        self.export_toast.show_top_right()
 
-        def add_excel_image(img_bytes, cell):
-            if not img_bytes:
-                return
-            with tempfile.NamedTemporaryFile(delete=False, suffix=".jpg") as tmp:
-                tmp.write(bytes(img_bytes))
-                tmp_path = tmp.name
+        # Start export thread
+        self.export_thread = HugeExcelExportThread(
+            f, t,
+            self.status.currentText(),
+            unique_text,
+            path
+        )
 
-            img = XLImage(tmp_path)
-            img.width = 120
-            img.height = 80
-            ws.add_image(img, cell)
-            ws.row_dimensions[row_no].height = 80
+        self.export_thread.progress.connect(self.on_export_progress)
+        self.export_thread.done.connect(self.on_export_finished)
+        self.export_thread.error.connect(self.on_export_error)
 
-        for r in rows:
-            ws.append(
-                [
-                    r[0],  # employee
-                    r[1],  # work order
-                    r[2],  # charge
-                    r[3],  # serial
-                    r[4],  # vendor
-                    r[5],  # batch
-                    r[9],  # status
-                    r[10].strftime("%Y-%m-%d"),
-                    r[10].strftime("%H:%M:%S"),
-                    "",
-                    "",
-                    "",
-                ]
-            )
+        self.export_thread.start()
 
-            # status color
-            if r[9] == "OK":
-                ws[f"G{row_no}"].font = Font(color="008000", bold=True)
-            else:
-                ws[f"G{row_no}"].font = Font(color="FF0000", bold=True)
 
-            # images
-            add_excel_image(r[6], f"J{row_no}")  # Color image
-            add_excel_image(r[7], f"K{row_no}")  # Front MPI
-            add_excel_image(r[8], f"L{row_no}")  # Back MPI
 
-            row_no += 1
 
-        wb.save(path)
-        TextToast("Excel exported", self).show_bottom()
+    def on_export_progress(self, count):
+        secs = self.export_timer.elapsed() / 1000
+        self.export_toast.update_text(f"Exported {count} rows | {secs:.1f}s")
+
+    def on_export_finished(self, path):
+        self.export_toast.close()
+        TextToast("Excel export completed successfully", self).show_bottom()
+
+    def on_export_error(self, msg):
+        print("EXPORT ERROR:", msg)
+        self.export_toast.close()
+        TextToast(f"Export failed: {msg}", self).show_bottom()
+
+
+
+
 
     def show_image_dialog(self, img_bytes):
         dlg = QDialog(self)
@@ -1659,6 +1864,7 @@ class Main(QWidget):
         nav = QHBoxLayout()
         self.stack = QStackedWidget()
 
+
         # ---- Pages ----
         self.home = Home()
         self.operator = Operator()
@@ -1684,6 +1890,7 @@ class Main(QWidget):
         nav.addStretch()
 
         # ---- Refresh connections ----
+        self.operator.record_saved.connect(self.report.load_serial_prefixes)
         self.operator.record_saved.connect(self.report.load)
         self.operator.record_saved.connect(self.home.refresh)
 
@@ -1706,6 +1913,8 @@ class Main(QWidget):
     def go_report(self):
         self.operator.on_leave()
         self.stack.setCurrentWidget(self.report)
+        self.report.load_serial_prefixes()   # refresh A–Z list
+        self.report.load()
 
     def closeEvent(self, event):
         if self.operator.socket_thread:
