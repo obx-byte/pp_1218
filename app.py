@@ -13,28 +13,13 @@ from openpyxl.drawing.image import Image as XLImage
 from openpyxl.styles import Font, PatternFill
 from PySide6.QtCore import QDate, QElapsedTimer, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
-from PySide6.QtWidgets import (
-    QApplication,
-    QComboBox,
-    QDateEdit,
-    QDialog,
-    QFileDialog,
-    QGraphicsPixmapItem,
-    QGraphicsScene,
-    QGraphicsView,
-    QGridLayout,
-    QHBoxLayout,
-    QHeaderView,
-    QLabel,
-    QLineEdit,
-    QPushButton,
-    QSizePolicy,
-    QStackedWidget,
-    QTableWidget,
-    QTableWidgetItem,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtWidgets import (QApplication, QComboBox, QDateEdit, QDialog,
+                               QFileDialog, QGraphicsPixmapItem,
+                               QGraphicsScene, QGraphicsView, QGridLayout,
+                               QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+                               QPushButton, QSizePolicy, QStackedWidget,
+                               QTableWidget, QTableWidgetItem, QVBoxLayout,
+                               QWidget)
 
 IMAGE_DIR = r"C:\Users\Admin\Documents\dist\images"
 RENAMED_DIR = r"C:\Users\Admin\Documents\dist\renamed_images"
@@ -1117,13 +1102,16 @@ class Operator(QWidget):
         # ---------- CLEAN MESSAGE ----------
         msg = re.sub(r'[^A-Za-z0-9]', '', msg)
 
-        # ---------- SPLIT DATA ----------
-        batch_code = msg[:4]   # First 4 chars = batch
-        part_no = msg[4:]      # Remaining = part no (letters + digits)
+        if len(msg) < 3:
+            print("INVALID DATA:", msg)
+            return
+
+        # ---------- SPLIT LOGIC ----------
+        part_no = msg[-3:].upper()   # FORCE UPPERCASE PART NO
+        batch_code = msg[:-3]        # Batch = remaining
 
         print("Socket parsed → Batch:", batch_code, "Part:", part_no)
 
-        # ---------- STATIC DATA ----------
         charge = "A7152693506002"
         vendor_code = "16099680"
 
@@ -1131,17 +1119,9 @@ class Operator(QWidget):
         if self.wo.isVisible():
             return
 
-        # ---------- REQUIRE BATCH ----------
-        if not batch_code.strip():
-            TextToast("Batch number is missing", self).show_bottom()
-            return
-
         # ---------- SHOW INPUTS ----------
         if self.wo.isHidden():
             self.wo_done()
-        else:
-            print("Waiting for Work Order entry")
-            return
 
         # ---------- FILL INPUTS ----------
         self.inputs["charge"][1].setText(charge)
@@ -1164,12 +1144,12 @@ class Operator(QWidget):
                 self.socket_thread.pause()
             return
 
-        # ---------- NORMAL FLOW ----------
         self.duplicate_detected = False
 
-        # Pause socket once valid batch+part received
+        # Pause socket after valid scan
         if self.socket_thread:
             self.socket_thread.pause()
+
 
     def bind_enter_keys(self):
         for _, le, _ in self.inputs.values():
