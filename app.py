@@ -4,14 +4,14 @@ import socket
 import sys
 import tempfile
 from datetime import datetime, time
-
+from py_compile import main
 
 import cv2
 import psycopg2
 from openpyxl import Workbook
 from openpyxl.drawing.image import Image as XLImage
 from openpyxl.styles import Font, PatternFill
-from PySide6.QtCore import QDate, Qt, QThread, QTimer, Signal,QElapsedTimer
+from PySide6.QtCore import QDate, QElapsedTimer, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -62,20 +62,22 @@ TABLE = "camera_inspection"
 last_data = None
 
 
-def compress_image_bytes(img_bytes, max_size=(280, 180)):
-        import cv2
-        import numpy as np
+def compress_image_bytes(img_bytes, max_size=(220, 150), quality=55):
+    import cv2
+    import numpy as np
 
-        arr = np.frombuffer(img_bytes, dtype=np.uint8)
-        img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    arr = np.frombuffer(img_bytes, dtype=np.uint8)
+    img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
 
-        if img is None:
-            return None
+    if img is None:
+        return None
 
-        img = cv2.resize(img, max_size)
-        _, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 60])
-        return buf.tobytes()
+    h, w = img.shape[:2]
+    scale = min(max_size[0] / w, max_size[1] / h, 1.0)
+    img = cv2.resize(img, (int(w * scale), int(h * scale)))
 
+    _, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, quality])
+    return buf.tobytes()
 
 
 class ZoomableImageView(QGraphicsView):
@@ -127,7 +129,7 @@ class FHVSocketThread(QThread):
         self.conn = None
 
     def run(self):
-        
+
         try:
             self._create_server()
             self.conn, addr = self.server.accept()
@@ -135,7 +137,6 @@ class FHVSocketThread(QThread):
             self._handle_client(self.conn)
         except Exception as e:
             print("Socket error:", e)
-
 
     # ---------------- INTERNAL ----------------
 
@@ -180,7 +181,7 @@ class FHVSocketThread(QThread):
                 print(msg)
                 print(len(msg))
                 # STRICT FORMAT CHECK
-                if msg :
+                if msg:
                     print(" VALID DATA:", msg)
                     self.waiting_for_user = True
                     self.data_received.emit(msg)
@@ -310,8 +311,9 @@ def save_record(data, status, img_bytes, front_img, back_img):
 
 
 # ================= DB FETCH =================
-def fetch_report(from_dt, to_dt, status, unique_no=None, limit=None, offset=None,
-                 serial_prefix="ALL"):
+def fetch_report(
+    from_dt, to_dt, status, unique_no=None, limit=None, offset=None, serial_prefix="ALL"
+):
 
     conn = psycopg2.connect(**DB)
     cur = conn.cursor()
@@ -380,7 +382,27 @@ def fetch_report(from_dt, to_dt, status, unique_no=None, limit=None, offset=None
     return rows, total
 
 
+def count_export_rows(from_dt, to_dt, status, unique_no=None):
+    conn = psycopg2.connect(**DB)
+    cur = conn.cursor()
 
+    q = f"SELECT COUNT(*) FROM {TABLE} WHERE time BETWEEN %s AND %s"
+    params = [from_dt, to_dt]
+
+    if status != "ALL":
+        q += " AND status=%s"
+        params.append(status)
+
+    if unique_no:
+        q += " AND unique_no ILIKE %s"
+        params.append(f"%{unique_no}%")
+
+    cur.execute(q, params)
+    total = cur.fetchone()[0]
+
+    cur.close()
+    conn.close()
+    return total
 
 
 def stream_report(from_dt, to_dt, status, unique_no=None, batch_size=500):
@@ -417,7 +439,6 @@ def stream_report(from_dt, to_dt, status, unique_no=None, batch_size=500):
 
     cur.close()
     conn.close()
-
 
 
 def get_home_counts():
@@ -641,11 +662,9 @@ class Operator(QWidget):
 
         TextToast("Waiting for gear in position", self).show_bottom()
 
-
     def on_capture_clicked(self):
         # SAME AS ENTER KEY
         self.on_enter_key()
-
 
     def __init__(self):
         super().__init__()
@@ -769,7 +788,8 @@ class Operator(QWidget):
         # ---- Capture Button ----
         self.btn_capture = QPushButton(" CAPTURE")
         self.btn_capture.setFixedHeight(45)
-        self.btn_capture.setStyleSheet("""
+        self.btn_capture.setStyleSheet(
+            """
             QPushButton {
                 background:#ff9800;
                 color:black;
@@ -780,12 +800,12 @@ class Operator(QWidget):
             QPushButton:hover {
                 background:#f57c00;
             }
-        """)
+        """
+        )
 
         self.btn_capture.clicked.connect(self.on_capture_clicked)
 
         lay.addWidget(self.btn_capture)
-
 
     def make_scaled_image(self, img_bytes, title):
         title_lbl = QLabel(title)
@@ -817,8 +837,6 @@ class Operator(QWidget):
         w.setLayout(lay)
         return w
 
-
-
     def mark_all_green(self):
         for _, le, _ in self.inputs.values():
             le.setStyleSheet("background:#1b5e20;color:white;border:2px solid #2ecc71;")
@@ -847,13 +865,8 @@ class Operator(QWidget):
 
         # ✅ TABLET SIZE (AUTO)
         screen = QApplication.primaryScreen().availableGeometry()
-        dlg.resize(
-                min(1000, screen.width() - 100),
-                min(650, screen.height() - 100)
-            )
+        dlg.resize(min(1000, screen.width() - 100), min(650, screen.height() - 100))
         dlg.setSizeGripEnabled(True)
-
-
 
         main = QVBoxLayout(dlg)
 
@@ -898,7 +911,6 @@ class Operator(QWidget):
 
         dlg.exec()
 
-
     def highlight_batch_serial_red(self):
         self.inputs["unique"][1].setStyleSheet(
             "background:#7f0000;color:white;border:2px solid #ff4d4d;"
@@ -908,9 +920,12 @@ class Operator(QWidget):
         )
 
     def reset_batch_serial_style(self):
-        self.inputs["unique"][1].setStyleSheet("background:white;color:black;border:1px solid #999;")
-        self.inputs["serial"][1].setStyleSheet("background:white;color:black;border:1px solid #999;")
-
+        self.inputs["unique"][1].setStyleSheet(
+            "background:white;color:black;border:1px solid #999;"
+        )
+        self.inputs["serial"][1].setStyleSheet(
+            "background:white;color:black;border:1px solid #999;"
+        )
 
     def final_save(self, status, dlg):
         dlg.close()
@@ -951,8 +966,6 @@ class Operator(QWidget):
             self.socket_thread.resume()
 
         self.record_saved.emit()
-
-
 
     def retry_folder_check(self):
         exts = ("bmp", "jpg", "png")
@@ -1148,8 +1161,6 @@ class Operator(QWidget):
             if self.socket_thread:
                 self.socket_thread.pause()
 
-
-
     def bind_enter_keys(self):
         for _, le, _ in self.inputs.values():
             le.returnPressed.connect(self.on_enter_key, Qt.UniqueConnection)
@@ -1224,8 +1235,12 @@ class Operator(QWidget):
             le.setStyleSheet("background:white;color:black;border:1px solid #999;")
 
             if key in ("unique", "serial"):
-                batch_le.setStyleSheet("background:white;color:black;border:1px solid #999;")
-                serial_le.setStyleSheet("background:white;color:black;border:1px solid #999;")
+                batch_le.setStyleSheet(
+                    "background:white;color:black;border:1px solid #999;"
+                )
+                serial_le.setStyleSheet(
+                    "background:white;color:black;border:1px solid #999;"
+                )
 
             return
 
@@ -1249,7 +1264,9 @@ class Operator(QWidget):
                 batch_le.setStyleSheet(red)
                 serial_le.setStyleSheet(red)
 
-                TextToast(f"Duplicate Batch {batch} + Serial {serial}", self).show_bottom()
+                TextToast(
+                    f"Duplicate Batch {batch} + Serial {serial}", self
+                ).show_bottom()
                 return
             else:
                 self.duplicate_detected = False
@@ -1261,8 +1278,6 @@ class Operator(QWidget):
         if len(batch) == 4 and len(serial) == 3:
             batch_le.setStyleSheet(green)
             serial_le.setStyleSheet(green)
-
-
 
     # ---------- CAMERA ----------
     def start_camera(self):
@@ -1333,23 +1348,24 @@ class Operator(QWidget):
             self.socket_thread.pause()
 
 
-
 class HugeExcelExportThread(QThread):
     progress = Signal(int)
     done = Signal(str)
     error = Signal(str)
 
-    def __init__(self, from_dt, to_dt, status, unique_text, path):
+    def __init__(self, from_dt, to_dt, status, unique_text, path, total_rows):
         super().__init__()
         self.from_dt = from_dt
         self.to_dt = to_dt
         self.status = status
         self.unique_text = unique_text
         self.path = path
+        self.total_rows = max(total_rows, 1)
 
     def run(self):
         try:
             import tempfile
+
             from openpyxl import Workbook
             from openpyxl.drawing.image import Image as XLImage
 
@@ -1357,31 +1373,48 @@ class HugeExcelExportThread(QThread):
             ws = wb.active
             ws.title = "Inspection Report"
 
-            # ✅ HEADERS — NO PATH COLUMNS
             headers = [
-                "Employee ID", "Work Order", "Charge No",
-                "Serial No", "Vendor Code", "Batch No",
-                "Status", "Date", "Time",
-                "Color Image", "Front Image", "Back Image"
+                "Employee ID",
+                "Work Order",
+                "Charge No",
+                "Serial No",
+                "Vendor Code",
+                "Batch No",
+                "Status",
+                "Date",
+                "Time",
+                "Color Image",
+                "Front Image",
+                "Back Image",
             ]
             ws.append(headers)
 
             row_no = 2
-            total = 0
+            exported = 0
 
-            for chunk in stream_report(self.from_dt, self.to_dt, self.status, self.unique_text):
+            for chunk in stream_report(
+                self.from_dt, self.to_dt, self.status, self.unique_text, batch_size=800
+            ):
                 for r in chunk:
-                    total += 1
+                    exported += 1
 
-                    ws.append([
-                        r[0], r[1], r[2], r[3], r[4], r[5],
-                        r[9],
-                        r[10].strftime("%Y-%m-%d") if r[10] else "",
-                        r[10].strftime("%H:%M:%S") if r[10] else "",
-                        "", "", ""
-                    ])
+                    ws.append(
+                        [
+                            r[0],
+                            r[1],
+                            r[2],
+                            r[3],
+                            r[4],
+                            r[5],
+                            r[9],
+                            r[10].strftime("%Y-%m-%d") if r[10] else "",
+                            r[10].strftime("%H:%M:%S") if r[10] else "",
+                            "",
+                            "",
+                            "",
+                        ]
+                    )
 
-                    # ✅ EMBED THUMBNAILS ONLY (NO SAVING)
                     def add_thumb(img_bytes, col):
                         if not img_bytes:
                             return
@@ -1389,30 +1422,33 @@ class HugeExcelExportThread(QThread):
                         if not thumb:
                             return
 
-                        with tempfile.NamedTemporaryFile(delete=False, suffix=".jpg") as tmp:
+                        with tempfile.NamedTemporaryFile(
+                            delete=False, suffix=".jpg"
+                        ) as tmp:
                             tmp.write(thumb)
                             tmp_path = tmp.name
 
                         img = XLImage(tmp_path)
-                        img.width = 120
-                        img.height = 80
+                        img.width = 110
+                        img.height = 75
                         ws.add_image(img, f"{col}{row_no}")
 
-                    add_thumb(r[6], "J")  # Color
-                    add_thumb(r[7], "K")  # Front
-                    add_thumb(r[8], "L")  # Back
+                    add_thumb(r[6], "J")
+                    add_thumb(r[7], "K")
+                    add_thumb(r[8], "L")
 
-                    ws.row_dimensions[row_no].height = 80
+                    ws.row_dimensions[row_no].height = 75
                     row_no += 1
 
-                    if total % 200 == 0:
-                        self.progress.emit(total)
+                    percent = int((exported / self.total_rows) * 100)
+                    self.progress.emit(percent)
 
             wb.save(self.path)
             self.done.emit(self.path)
 
         except Exception as e:
             import traceback
+
             traceback.print_exc()
             self.error.emit(str(e))
 
@@ -1425,7 +1461,8 @@ class ExportToast(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground)
 
         self.label = QLabel("Exporting... 0 rows | 0.0s")
-        self.label.setStyleSheet("""
+        self.label.setStyleSheet(
+            """
             QLabel {
                 background:#1565c0;
                 color:white;
@@ -1434,7 +1471,8 @@ class ExportToast(QWidget):
                 font-size:14px;
                 font-weight:bold;
             }
-        """)
+        """
+        )
 
         layout = QVBoxLayout(self)
         layout.addWidget(self.label)
@@ -1443,16 +1481,12 @@ class ExportToast(QWidget):
 
     def show_top_right(self):
         screen = QApplication.primaryScreen().availableGeometry()
-        self.move(
-            screen.right() - self.width() - 20,
-            screen.top() + 20
-        )
+        self.move(screen.right() - self.width() - 20, screen.top() + 20)
         self.show()
 
     def update_text(self, text):
         self.label.setText(text)
         self.adjustSize()
-
 
 
 # ================= REPORT =================
@@ -1492,7 +1526,6 @@ class Report(QWidget):
         self.serial_prefix = QComboBox()
         self.serial_prefix.addItem("ALL")
         left.addWidget(self.serial_prefix)
-
 
         right = QHBoxLayout()
         self.btn_excel = QPushButton("Export Excel")
@@ -1534,7 +1567,7 @@ class Report(QWidget):
                 "Charge No",
                 "Serial No",
                 "Vendor Code",
-                "Unique No",
+                "Part No",
                 "Image",
                 "Front Image",
                 "Back Image",
@@ -1554,6 +1587,11 @@ class Report(QWidget):
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
 
         main.addWidget(self.table)
+        self.no_data_label = QLabel("No data found")
+        self.no_data_label.setAlignment(Qt.AlignCenter)
+        self.no_data_label.setStyleSheet("font-size:18px;color:#999;padding:20px;")
+        self.no_data_label.hide()
+        main.addWidget(self.no_data_label)
 
         # ---------- SIGNALS ----------
         self.from_dt.dateChanged.connect(self.on_filter_changed)
@@ -1571,22 +1609,20 @@ class Report(QWidget):
         self.load()
         self.load_serial_prefixes()
 
-
-
-
-
     def load_serial_prefixes(self):
         conn = psycopg2.connect(**DB)
         cur = conn.cursor()
 
-        cur.execute(f"""
+        cur.execute(
+            f"""
             SELECT DISTINCT UPPER(LEFT(REGEXP_REPLACE(serial_no, '[^A-Za-z0-9]', '', 'g'), 1))
             FROM {TABLE}
             WHERE serial_no IS NOT NULL
             AND LENGTH(TRIM(serial_no)) > 0
             AND UPPER(LEFT(REGEXP_REPLACE(serial_no, '[^A-Za-z0-9]', '', 'g'), 1)) ~ '^[A-Z]$'
             ORDER BY UPPER(LEFT(REGEXP_REPLACE(serial_no, '[^A-Za-z0-9]', '', 'g'), 1))
-        """)
+        """
+        )
 
         self.serial_prefix.clear()
         self.serial_prefix.addItem("ALL")
@@ -1600,8 +1636,6 @@ class Report(QWidget):
 
         cur.close()
         conn.close()
-
-
 
     def on_search_text_changed(self, text):
         # restart debounce timer on each key press
@@ -1679,25 +1713,38 @@ class Report(QWidget):
         offset = (self.current_page - 1) * self.page_size
 
         rows, self.total_rows = fetch_report(
-                f, t,
-                self.status.currentText(),
-                unique_text,
-                self.page_size,
-                offset,
-                self.serial_prefix.currentText()
-)
+            f,
+            t,
+            self.status.currentText(),
+            unique_text,
+            self.page_size,
+            offset,
+            self.serial_prefix.currentText(),
+        )
 
+        # ✅ NO DATA CASE
+        if not rows:
+            self.table.hide()
+            self.no_data_label.show()
+            self.page_lbl.setText("Page 0 / 0")
+
+            TextToast("No data found for selected filters", self).show_bottom()
+
+            return
+        else:
+            self.table.show()
+            self.no_data_label.hide()
 
         for r in rows:
             row = self.table.rowCount()
             self.table.insertRow(row)
             self.table.setRowHeight(row, 150)
 
-            # ---- TEXT COLUMNS ----
+            # TEXT COLUMNS
             for c in range(6):
                 self.table.setItem(row, c, QTableWidgetItem(str(r[c])))
 
-            # ---- STATUS ----
+            # STATUS
             status_item = QTableWidgetItem(r[9])
             status_item.setTextAlignment(Qt.AlignCenter)
             status_item.setForeground(
@@ -1705,7 +1752,7 @@ class Report(QWidget):
             )
             self.table.setItem(row, 9, status_item)
 
-            # ---- DATE & TIME ----
+            # DATE & TIME
             if r[10]:
                 self.table.setItem(
                     row, 10, QTableWidgetItem(r[10].strftime("%Y-%m-%d"))
@@ -1714,18 +1761,16 @@ class Report(QWidget):
                     row, 11, QTableWidgetItem(r[10].strftime("%H:%M:%S"))
                 )
 
-            # ---- IMAGES ----
-            self._set_image(row, 6, r[6])  # main image
-            self._set_image(row, 7, r[7])  # front image
-            self._set_image(row, 8, r[8])  # back image
+            # IMAGES
+            self._set_image(row, 6, r[6])
+            self._set_image(row, 7, r[7])
+            self._set_image(row, 8, r[8])
 
-            total_pages = max(
-                1, (self.total_rows + self.page_size - 1) // self.page_size
-            )
-            self.page_lbl.setText(f"Page {self.current_page} / {total_pages}")
+        total_pages = max(1, (self.total_rows + self.page_size - 1) // self.page_size)
+        self.page_lbl.setText(f"Page {self.current_page} / {total_pages}")
 
-            self.btn_prev.setEnabled(self.current_page > 1)
-            self.btn_next.setEnabled(self.current_page < total_pages)
+        self.btn_prev.setEnabled(self.current_page > 1)
+        self.btn_next.setEnabled(self.current_page < total_pages)
 
     def reset_and_load(self):
         self.current_page = 1
@@ -1804,11 +1849,10 @@ class Report(QWidget):
         self.export_toast.show_top_right()
 
         # Start export thread
+        total_rows = count_export_rows(f, t, self.status.currentText(), unique_text)
+
         self.export_thread = HugeExcelExportThread(
-            f, t,
-            self.status.currentText(),
-            unique_text,
-            path
+            f, t, self.status.currentText(), unique_text, path, total_rows
         )
 
         self.export_thread.progress.connect(self.on_export_progress)
@@ -1817,12 +1861,9 @@ class Report(QWidget):
 
         self.export_thread.start()
 
-
-
-
-    def on_export_progress(self, count):
+    def on_export_progress(self, percent):
         secs = self.export_timer.elapsed() / 1000
-        self.export_toast.update_text(f"Exported {count} rows | {secs:.1f}s")
+        self.export_toast.update_text(f"Exporting... {percent}% | {secs:.1f}s")
 
     def on_export_finished(self, path):
         self.export_toast.close()
@@ -1832,10 +1873,6 @@ class Report(QWidget):
         print("EXPORT ERROR:", msg)
         self.export_toast.close()
         TextToast(f"Export failed: {msg}", self).show_bottom()
-
-
-
-
 
     def show_image_dialog(self, img_bytes):
         dlg = QDialog(self)
@@ -1863,7 +1900,6 @@ class Main(QWidget):
 
         nav = QHBoxLayout()
         self.stack = QStackedWidget()
-
 
         # ---- Pages ----
         self.home = Home()
@@ -1913,7 +1949,7 @@ class Main(QWidget):
     def go_report(self):
         self.operator.on_leave()
         self.stack.setCurrentWidget(self.report)
-        self.report.load_serial_prefixes()   # refresh A–Z list
+        self.report.load_serial_prefixes()  # refresh A–Z list
         self.report.load()
 
     def closeEvent(self, event):
