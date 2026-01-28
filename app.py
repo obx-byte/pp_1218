@@ -874,18 +874,23 @@ class Operator(QWidget):
 
         self.inputs = {}
         grid = QGridLayout()
+        for i in range(4):
+            grid.setColumnStretch(i, 1)
+
         grid.setHorizontalSpacing(12)
         grid.setVerticalSpacing(4)
 
         col = 0
         for key, (label, ln) in self.fields.items():
             lbl = QLabel(label)
-            lbl.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+            lbl.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
             lbl.setStyleSheet("font-size:20px;color:black;")
 
             le = QLineEdit()
 
-            le.setFixedWidth(160)
+            le.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
             le.setMaxLength(ln)
             le.setReadOnly(False)
 
@@ -905,7 +910,7 @@ class Operator(QWidget):
         # ---- Camera ----
         self.preview = QLabel("Camera OFF")
         self.preview.setAlignment(Qt.AlignCenter)
-        self.preview.setMinimumHeight(420)
+        self.preview.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.preview.setStyleSheet("background:black;color:white;")
 
         self.preview_dialog = None
@@ -964,8 +969,8 @@ class Operator(QWidget):
         img_lbl.setAlignment(Qt.AlignCenter)
         img_lbl.setStyleSheet("background:#111;border-radius:6px;")
 
-        img_lbl.setMinimumSize(220, 160)
-        img_lbl.setMaximumSize(380, 260)
+        img_lbl.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+
         img_lbl.setScaledContents(True)
 
         if img_bytes:
@@ -1011,7 +1016,7 @@ class Operator(QWidget):
         dlg = QDialog(self)
         dlg.setWindowTitle("Inspection Result")
 
-        # ✅ TABLET SIZE (AUTO)
+        #  TABLET SIZE (AUTO)
         screen = QApplication.primaryScreen().availableGeometry()
         dlg.resize(min(1000, screen.width() - 100), min(650, screen.height() - 100))
         dlg.setSizeGripEnabled(True)
@@ -1020,6 +1025,11 @@ class Operator(QWidget):
 
         # ---------- IMAGE GRID ----------
         grid = QGridLayout()
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(2, 1)
+        grid.setColumnStretch(3, 1)
+
         grid.setSpacing(8)
         grid.setContentsMargins(10, 10, 10, 10)
 
@@ -1036,8 +1046,6 @@ class Operator(QWidget):
         btn_ok = QPushButton("OK")
         btn_ng = QPushButton("NOT OK")
 
-        btn_ok.setFixedSize(140, 40)
-        btn_ng.setFixedSize(140, 40)
 
         btn_ok.setStyleSheet(
             "background:#2e7d32;color:white;font-size:15px;font-weight:bold;"
@@ -1492,26 +1500,43 @@ class Operator(QWidget):
 
     # ---------- RESET ----------
     def reset_all(self):
+        # Stop camera first
         self.stop_camera()
 
+        # Clear Employee & Work Order
         self.emp.clear()
         self.wo.clear()
 
+        # Show Employee again
         self.emp.show()
         self.wo.hide()
-        self.socket_waiting = False
 
+        # Reset flags
+        self.duplicate_detected = False
+        self.camera_paused = False
+        self.front_received = False
+        self.back_received = False
+
+        # Hide and reset input fields
         for lbl, le, _ in self.inputs.values():
             lbl.hide()
             le.hide()
             le.clear()
-            le.setStyleSheet(
-                "background:transparent;\
-                    color:white;\
-                        border:1px solid #555;"
-            )
+            le.setStyleSheet("background:white;color:black;border:1px solid #999;")
 
+        # Reset batch/serial highlight
+        self.reset_batch_serial_style()
+
+        # Focus Employee
         self.emp.setFocus()
+
+        # ✅ RESTART SOCKET THREAD
+        if self.socket_thread:
+            print(" Restarting socket for new user")
+            self.socket_thread.resume()
+
+        TextToast("New user ready — Scan next gear", self).show_bottom()
+
 
     def all_fields_valid(self):
         for _, le, ln in self.inputs.values():
@@ -1813,7 +1838,10 @@ class Report(QWidget):
             ]
         )
 
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.Interactive)
+        header.setStretchLastSection(True)
+
         self.table.verticalHeader().setVisible(False)
 
         from PySide6.QtWidgets import QAbstractItemView
@@ -1985,7 +2013,8 @@ class Report(QWidget):
             pix.loadFromData(bytes(img_bytes))
 
             view = ZoomableImageView(pix)
-            view.setMinimumSize(350, 350)
+            view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+
 
             vbox = QVBoxLayout()
             title_lbl = QLabel(title)
@@ -2008,13 +2037,15 @@ class Report(QWidget):
     def show_single_image_dialog(self, img_bytes, title):
         dlg = QDialog(self)
         dlg.setWindowTitle(title)
-        dlg.resize(900, 700)
+        dlg.setMinimumSize(300, 300)
+
 
         pix = QPixmap()
         pix.loadFromData(bytes(img_bytes))
 
         view = ZoomableImageView(pix)
-        view.setMinimumSize(850, 650)
+        view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+
 
         lay = QVBoxLayout(dlg)
         title_lbl = QLabel(title)
@@ -2278,7 +2309,7 @@ class Report(QWidget):
     def show_image_dialog(self, img_bytes):
         dlg = QDialog(self)
         dlg.setWindowTitle("Image View")
-        dlg.resize(600, 600)
+
 
         pix = QPixmap()
         pix.loadFromData(bytes(img_bytes))
@@ -2297,8 +2328,11 @@ class Main(QWidget):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Camera Inspection System")
-        self.resize(1600, 900)
+        self.setMinimumSize(600, 400)
+        self.resize(1200, 800)
+
         self.loading = LoadingOverlay(self)
+
 
         nav = QHBoxLayout()
         self.stack = QStackedWidget()
@@ -2339,6 +2373,9 @@ class Main(QWidget):
         lay = QVBoxLayout(self)
         lay.addLayout(nav)
         lay.addWidget(self.stack)
+        lay.setStretch(0, 0)  # navbar small
+        lay.setStretch(1, 1)  # content grows
+
 
         # ---- Default page ----
         self.stack.setCurrentWidget(self.home)
