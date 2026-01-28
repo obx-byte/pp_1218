@@ -11,10 +11,18 @@ import psycopg2
 from openpyxl import Workbook
 from openpyxl.drawing.image import Image as XLImage
 from openpyxl.styles import Font, PatternFill
-from PySide6.QtCore import QDate, QElapsedTimer, Qt, QThread, QTimer, Signal,QEvent,QPropertyAnimation
+from PySide6.QtCore import (
+    QDate,
+    QElapsedTimer,
+    QEvent,
+    QPropertyAnimation,
+    Qt,
+    QThread,
+    QTimer,
+    Signal,
+)
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QListView,
     QApplication,
     QComboBox,
     QDateEdit,
@@ -28,6 +36,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QListView,
     QPushButton,
     QSizePolicy,
     QStackedWidget,
@@ -141,8 +150,6 @@ class ZoomableImageView(QGraphicsView):
             self.scale(0.8, 0.8)
 
 
-
-
 class SaveRecordThread(QThread):
     finished = Signal(bool, str)
 
@@ -160,6 +167,7 @@ class SaveRecordThread(QThread):
             self.finished.emit(True, "Saved")
         except Exception as e:
             self.finished.emit(False, str(e))
+
 
 # ================= SOCKET THREAD (ADDED) =================
 class FHVSocketThread(QThread):
@@ -1158,8 +1166,8 @@ class Operator(QWidget):
 
         ext = os.path.splitext(front_path)[1]
 
-        front_dst = os.path.join(RENAMED_DIR, f"{batch}{serial}-01{ext}")
-        back_dst = os.path.join(RENAMED_DIR, f"{batch}{serial}-02{ext}")
+        front_dst = os.path.join(RENAMED_DIR, f"{batch}-{serial}-01{ext}")
+        back_dst = os.path.join(RENAMED_DIR, f"{batch}-{serial}-02{ext}")
 
         try:
             os.replace(front_path, front_dst)
@@ -1346,7 +1354,7 @@ class Operator(QWidget):
 
     # ---------- FLOW ----------
     def emp_done(self):
-        if self.emp.text():
+        if self.emp.text().strip():
             self.emp.hide()
             self.wo.show()
             self.wo.setFocus()
@@ -1369,17 +1377,25 @@ class Operator(QWidget):
             self.socket_thread.resume()
 
     def wo_done(self):
+        if not self.wo.text().strip():
+            return
 
+        # ✅ Hide Employee + Work Order
+        self.emp.hide()
         self.wo.hide()
 
+        # ✅ Show ALL input labels + fields
         for lbl, le, _ in self.inputs.values():
             lbl.show()
             le.show()
 
+        # ✅ Bind Enter key
         self.bind_enter_keys()
+
+        # ✅ Start camera
         self.start_camera()
 
-        # focus batch field
+        # ✅ Focus Batch field
         self.inputs["unique"][1].setFocus()
 
     def validate_field(self, key):
@@ -1662,7 +1678,6 @@ class ExportToast(QWidget):
 
         self.show()
 
-
     def update_text(self, text):
         self.label.setText(text)
         self.adjustSize()
@@ -1715,8 +1730,6 @@ class Report(QWidget):
         self.status.view().setVerticalScrollMode(QListView.ScrollPerPixel)
         self.serial_prefix.view().setVerticalScrollMode(QListView.ScrollPerPixel)
 
-
-
         right = QHBoxLayout()
         self.btn_excel = QPushButton("Export Excel")
         self.btn_delete = QPushButton("🗑️")
@@ -1760,8 +1773,8 @@ class Report(QWidget):
         self.table.setMouseTracking(True)
         self.table.viewport().installEventFilter(self)
 
-
-        self.table.setStyleSheet("""
+        self.table.setStyleSheet(
+            """
                 QTableWidget {
                     background: white;
                     border: none;
@@ -1780,7 +1793,8 @@ class Report(QWidget):
                     background: #e3f2fd;
                     color: black;
                 }
-                """)
+                """
+        )
 
         self.table.setHorizontalHeaderLabels(
             [
@@ -1819,10 +1833,8 @@ class Report(QWidget):
         self.from_dt.dateChanged.connect(self.on_filter_changed)
         self.serial_prefix.activated.connect(self.on_filter_changed)
 
-
         self.to_dt.dateChanged.connect(self.on_filter_changed)
         self.status.activated.connect(self.on_filter_changed)
-
 
         self.search_unique.textChanged.connect(self.on_search_text_changed)
 
@@ -1834,11 +1846,9 @@ class Report(QWidget):
         self.load()
         self.load_serial_prefixes()
         self.status.showPopup = lambda: self.show_popup_smooth(self.status)
-        self.serial_prefix.showPopup = lambda: self.show_popup_smooth(self.serial_prefix)
-
-
-
-
+        self.serial_prefix.showPopup = lambda: self.show_popup_smooth(
+            self.serial_prefix
+        )
 
     def smooth_dropdown(self, combo):
         popup = combo.view().window()
@@ -1853,8 +1863,6 @@ class Report(QWidget):
     def show_popup_smooth(self, combo):
         QComboBox.showPopup(combo)
         self.smooth_dropdown(combo)
-
-
 
     def open_delete_dialog(self):
         dlg = QDialog(self)
@@ -2028,7 +2036,6 @@ class Report(QWidget):
             pos = event.position().toPoint()
             index = self.table.indexAt(pos)
 
-
             if index.isValid():
                 hover_row = index.row()
 
@@ -2045,12 +2052,6 @@ class Report(QWidget):
                                 item.setBackground(QColor("#e3f2fd"))
 
         return super().eventFilter(obj, event)
-
-
-
-
-
-
 
     def load(self):
         self.table.setRowCount(0)
@@ -2090,7 +2091,7 @@ class Report(QWidget):
             self.table.insertRow(row)
             self.table.setRowHeight(row, 140)
 
-            is_ok = (r[9] == "OK")
+            is_ok = r[9] == "OK"
             row_bg = QColor("#e8f5e9") if is_ok else QColor("#ffebee")
 
             # TEXT COLUMNS
@@ -2120,7 +2121,8 @@ class Report(QWidget):
                     border-radius:12px;
                     font-weight:bold;
                 }
-                """ % ("#2e7d32" if is_ok else "#c62828")
+                """
+                % ("#2e7d32" if is_ok else "#c62828")
             )
 
             self.table.setCellWidget(row, 9, status_lbl)
@@ -2143,8 +2145,8 @@ class Report(QWidget):
             self._set_image(row, 6, r[6])
             self._set_image(row, 7, r[7])
             self._set_image(row, 8, r[8])
-        from PySide6.QtWidgets import QGraphicsOpacityEffect
         from PySide6.QtCore import QPropertyAnimation
+        from PySide6.QtWidgets import QGraphicsOpacityEffect
 
         self.fade_effect = QGraphicsOpacityEffect(self.table)
         self.table.setGraphicsEffect(self.fade_effect)
@@ -2154,9 +2156,6 @@ class Report(QWidget):
         self.fade_anim.setStartValue(0)
         self.fade_anim.setEndValue(1)
         self.fade_anim.start()
-
-
-
 
         total_pages = max(1, (self.total_rows + self.page_size - 1) // self.page_size)
         self.page_lbl.setText(f"Page {self.current_page} / {total_pages}")
