@@ -13,13 +13,28 @@ from openpyxl.drawing.image import Image as XLImage
 from openpyxl.styles import Font, PatternFill
 from PySide6.QtCore import QDate, QElapsedTimer, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
-from PySide6.QtWidgets import (QApplication, QComboBox, QDateEdit, QDialog,
-                               QFileDialog, QGraphicsPixmapItem,
-                               QGraphicsScene, QGraphicsView, QGridLayout,
-                               QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-                               QPushButton, QSizePolicy, QStackedWidget,
-                               QTableWidget, QTableWidgetItem, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QDateEdit,
+    QDialog,
+    QFileDialog,
+    QGraphicsPixmapItem,
+    QGraphicsScene,
+    QGraphicsView,
+    QGridLayout,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QSizePolicy,
+    QStackedWidget,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
 
 IMAGE_DIR = r"C:\Users\Admin\Documents\dist\images"
 RENAMED_DIR = r"C:\Users\Admin\Documents\dist\renamed_images"
@@ -47,15 +62,18 @@ TABLE = "camera_inspection"
 last_data = None
 
 
-def compress_image_bytes(img_bytes, max_size=(220, 150), quality=55):
+def compress_image_bytes(img_bytes, max_size=(160, 120), quality=45):
     import cv2
     import numpy as np
+
+    if len(img_bytes) < 50000:  # already small
+        return img_bytes
 
     arr = np.frombuffer(img_bytes, dtype=np.uint8)
     img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
 
     if img is None:
-        return None
+        return img_bytes
 
     h, w = img.shape[:2]
     scale = min(max_size[0] / w, max_size[1] / h, 1.0)
@@ -63,6 +81,36 @@ def compress_image_bytes(img_bytes, max_size=(220, 150), quality=55):
 
     _, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, quality])
     return buf.tobytes()
+
+
+
+
+class LoadingOverlay(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+
+        self.setStyleSheet("background:rgba(0,0,0,120);")
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+
+        label = QLabel("Loading...")
+        label.setStyleSheet(
+            "color:white;font-size:22px;font-weight:bold;"
+        )
+        label.setAlignment(Qt.AlignCenter)
+
+        layout = QVBoxLayout(self)
+        layout.addStretch()
+        layout.addWidget(label)
+        layout.addStretch()
+
+        self.hide()
+
+    def show_overlay(self, parent):
+        self.setParent(parent)
+        self.resize(parent.size())
+        self.show()
+        self.raise_()
+        QApplication.processEvents()
 
 
 class ZoomableImageView(QGraphicsView):
@@ -231,12 +279,13 @@ def batch_serial_exists(batch, serial):
         WHERE unique_no = %s AND serial_no = %s
         LIMIT 1
         """,
-        (batch, serial),
+        (batch, serial.upper()),
     )
     exists = cur.fetchone() is not None
     cur.close()
     conn.close()
     return exists
+
 
 
 def init_db():
@@ -260,9 +309,57 @@ def init_db():
         )
     """
     )
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS camera_inspection_backup
+        (LIKE camera_inspection INCLUDING ALL)
+        """
+    )
     conn.commit()
     cur.close()
     conn.close()
+
+
+def backup_and_delete_record(batch, serial):
+    conn = psycopg2.connect(**DB)
+    cur = conn.cursor()
+
+    try:
+        #  Copy record into backup table
+        cur.execute(
+            f"""
+            INSERT INTO camera_inspection_backup
+            SELECT * FROM {TABLE}
+            WHERE unique_no = %s AND serial_no = %s
+            RETURNING id
+            """,
+            (batch, serial),
+        )
+
+        copied = cur.fetchone()
+        if not copied:
+            conn.rollback()
+            return False, "Record not found"
+
+        #  Delete from main table
+        cur.execute(
+            f"""
+            DELETE FROM {TABLE}
+            WHERE unique_no = %s AND serial_no = %s
+            """,
+            (batch, serial),
+        )
+
+        conn.commit()
+        return True, "Record backed up & deleted"
+
+    except Exception as e:
+        conn.rollback()
+        return False, str(e)
+
+    finally:
+        cur.close()
+        conn.close()
 
 
 # ================= DB SAVE =================
@@ -367,7 +464,7 @@ def fetch_report(
     return rows, total
 
 
-def count_export_rows(from_dt, to_dt, status, unique_no=None,serial_prefix="ALL"):
+def count_export_rows(from_dt, to_dt, status, unique_no=None, serial_prefix="ALL"):
     conn = psycopg2.connect(**DB)
     cur = conn.cursor()
 
@@ -386,7 +483,6 @@ def count_export_rows(from_dt, to_dt, status, unique_no=None,serial_prefix="ALL"
         q += " AND UPPER(serial_no) LIKE %s"
         params.append(f"{serial_prefix.upper()}%")
 
-
     cur.execute(q, params)
     total = cur.fetchone()[0]
 
@@ -395,7 +491,9 @@ def count_export_rows(from_dt, to_dt, status, unique_no=None,serial_prefix="ALL"
     return total
 
 
-def stream_report(from_dt, to_dt, status, unique_no=None, serial_prefix="ALL", batch_size=500):
+def stream_report(
+    from_dt, to_dt, status, unique_no=None, serial_prefix="ALL", batch_size=500
+):
     conn = psycopg2.connect(**DB)
     cur = conn.cursor(name="huge_export")
 
@@ -420,7 +518,6 @@ def stream_report(from_dt, to_dt, status, unique_no=None, serial_prefix="ALL", b
     if serial_prefix != "ALL":
         q += " AND UPPER(serial_no) LIKE %s"
         params.append(f"{serial_prefix.upper()}%")
-
 
     q += " ORDER BY time DESC"
 
@@ -475,7 +572,7 @@ def get_home_counts():
 class TextToast(QWidget):
     def __init__(self, text, parent=None):
         super().__init__(parent)
-        self.setWindowFlags(Qt.FramelessWindowHint | Qt.Tool | Qt.WindowStaysOnTopHint)
+        self.setWindowFlags(Qt.FramelessWindowHint)
         self.setAttribute(Qt.WA_TranslucentBackground)
 
         label = QLabel(text)
@@ -499,12 +596,14 @@ class TextToast(QWidget):
         QTimer.singleShot(2500, self.close)
 
     def show_bottom(self):
-        screen = QApplication.primaryScreen().availableGeometry()
-        self.move(
-            screen.center().x() - self.width() // 2,
-            screen.bottom() - self.height() - 40,
-        )
+        if self.parent():
+            parent_rect = self.parent().geometry()
+            self.move(
+                parent_rect.x() + (parent_rect.width() - self.width()) // 2,
+                parent_rect.y() + parent_rect.height() - self.height() - 30,
+            )
         self.show()
+
 
 
 class GreenToast(TextToast):
@@ -528,7 +627,7 @@ class ImageToast(QWidget):
     def __init__(self, pixmap, parent=None):
         super().__init__(parent)
 
-        self.setWindowFlags(Qt.FramelessWindowHint | Qt.Tool | Qt.WindowStaysOnTopHint)
+        self.setWindowFlags(Qt.FramelessWindowHint )
         self.setAttribute(Qt.WA_TranslucentBackground)
 
         frame = QLabel(self)
@@ -752,7 +851,11 @@ class Operator(QWidget):
             le.setMaxLength(ln)
             le.setReadOnly(False)
 
-            le.textChanged.connect(lambda _, k=key: self.validate_field(k))
+            if key == "serial":
+                le.textChanged.connect(lambda _, k=key: self.force_serial_uppercase(k))
+            else:
+                le.textChanged.connect(lambda _, k=key: self.validate_field(k))
+
 
             lbl.hide()
             le.hide()
@@ -801,6 +904,20 @@ class Operator(QWidget):
         self.btn_capture.clicked.connect(self.on_capture_clicked)
 
         lay.addWidget(self.btn_capture)
+
+    def force_serial_uppercase(self, key):
+        lbl, le, ln = self.inputs[key]
+
+        text = le.text()
+        upper = text.upper()
+
+        if text != upper:
+            le.blockSignals(True)
+            le.setText(upper)
+            le.blockSignals(False)
+
+        self.validate_field(key)
+
 
     def make_scaled_image(self, img_bytes, title):
         title_lbl = QLabel(title)
@@ -930,7 +1047,7 @@ class Operator(QWidget):
             "emp": clean_text(self.emp.text()),
             "wo": clean_text(self.wo.text()),
             "charge": clean_text(self.inputs["charge"][1].text()),
-            "serial": clean_text(self.inputs["serial"][1].text()),
+            "serial": clean_text(self.inputs["serial"][1].text()).upper(),
             "part": clean_text(self.inputs["Vendor Code"][1].text()),
             "unique": clean_text(self.inputs["unique"][1].text()),
         }
@@ -1098,6 +1215,7 @@ class Operator(QWidget):
         if not ret:
             return None
         return frame
+
     def on_socket_data(self, msg):
         import re
 
@@ -1110,15 +1228,15 @@ class Operator(QWidget):
             return
 
         # ---------- CLEAN MESSAGE ----------
-        msg = re.sub(r'[^A-Za-z0-9]', '', msg)
+        msg = re.sub(r"[^A-Za-z0-9]", "", msg)
 
         if len(msg) < 3:
             print("INVALID DATA:", msg)
             return
 
         # ---------- SPLIT LOGIC ----------
-        part_no = msg[-3:].upper()   # FORCE UPPERCASE PART NO
-        batch_code = msg[:-3]        # Batch = remaining
+        part_no = msg[-3:].upper()  # FORCE UPPERCASE PART NO
+        batch_code = msg[:-3]  # Batch = remaining
 
         print("Socket parsed → Batch:", batch_code, "Part:", part_no)
 
@@ -1159,7 +1277,6 @@ class Operator(QWidget):
         # Pause socket after valid scan
         if self.socket_thread:
             self.socket_thread.pause()
-
 
     def bind_enter_keys(self):
         for _, le, _ in self.inputs.values():
@@ -1353,7 +1470,9 @@ class HugeExcelExportThread(QThread):
     done = Signal(str)
     error = Signal(str)
 
-    def __init__(self, from_dt, to_dt, status, unique_text, serial_prefix, path, total_rows):
+    def __init__(
+        self, from_dt, to_dt, status, unique_text, serial_prefix, path, total_rows
+    ):
 
         super().__init__()
         self.serial_prefix = serial_prefix
@@ -1395,13 +1514,13 @@ class HugeExcelExportThread(QThread):
             exported = 0
 
             for chunk in stream_report(
-    self.from_dt,
-    self.to_dt,
-    self.status,
-    self.unique_text,
-    self.serial_prefix,
-    batch_size=800
-):
+                self.from_dt,
+                self.to_dt,
+                self.status,
+                self.unique_text,
+                self.serial_prefix,
+                batch_size=800,
+            ):
 
                 for r in chunk:
                     exported += 1
@@ -1508,7 +1627,11 @@ class Report(QWidget):
         left = QHBoxLayout()
 
         self.from_dt = QDateEdit(calendarPopup=True)
-        self.from_dt.setDate(QDate.currentDate().addDays(-7))
+        self.from_dt.setDate(QDate.currentDate().addDays(-30))
+        self.last_prefix_load_time = 0
+        self.prefix_cache_seconds = 30
+        self.prefix_dirty = True  # mark dirty when new data added
+
 
         self.to_dt = QDateEdit(calendarPopup=True)
         self.to_dt.setDate(QDate.currentDate())
@@ -1537,6 +1660,13 @@ class Report(QWidget):
 
         right = QHBoxLayout()
         self.btn_excel = QPushButton("Export Excel")
+        self.btn_delete = QPushButton("🗑️")
+        self.btn_delete.setStyleSheet(
+            "background:#d32f2f;color:white;font-weight:bold;padding:6px 18px;"
+        )
+
+        right.addWidget(self.btn_delete)
+
         self.btn_excel.setStyleSheet(
             "background:#28a745;color:white;font-weight:bold;padding:6px 18px;"
         )
@@ -1562,7 +1692,7 @@ class Report(QWidget):
 
         main.addLayout(pager)
 
-        self.page_size = 10
+        self.page_size = 5
         self.current_page = 1
         self.total_rows = 0
 
@@ -1613,30 +1743,97 @@ class Report(QWidget):
         self.btn_prev.clicked.connect(self.prev_page)
         self.btn_next.clicked.connect(self.next_page)
         self.btn_excel.clicked.connect(self.export_excel)
+        self.btn_delete.clicked.connect(self.open_delete_dialog)
 
         self.load()
         self.load_serial_prefixes()
 
-    def load_serial_prefixes(self):
+    def open_delete_dialog(self):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Delete Record")
+        dlg.resize(420, 220)
+
+        layout = QVBoxLayout(dlg)
+
+        batch_input = QLineEdit()
+        batch_input.setPlaceholderText("Batch Number")
+
+        serial_input = QLineEdit()
+        serial_input.setPlaceholderText("Serial Number")
+
+        btn_delete = QPushButton("DELETE")
+        btn_delete.setStyleSheet(
+            "background:#c62828;color:white;font-weight:bold;padding:10px;"
+        )
+        serial_input.textChanged.connect(
+            lambda: serial_input.setText(serial_input.text().upper())
+        )
+
+
+        layout.addWidget(QLabel("Batch No"))
+        layout.addWidget(batch_input)
+
+        layout.addWidget(QLabel("Serial No"))
+        layout.addWidget(serial_input)
+
+        layout.addSpacing(10)
+        layout.addWidget(btn_delete)
+
+        def confirm_delete():
+            batch = batch_input.text().strip()
+            serial = serial_input.text().strip()
+
+            if not batch or not serial:
+                TextToast("Enter Batch & Serial", self).show_bottom()
+                return
+
+            success, msg = backup_and_delete_record(batch, serial.upper())
+
+            if success:
+                TextToast(
+                    f"Deleted & Backed Up: {batch} / {serial}", self
+                ).show_bottom()
+                dlg.close()
+                self.load()
+            else:
+                TextToast(f"No Record {msg}", self).show_bottom()
+
+        btn_delete.clicked.connect(confirm_delete)
+
+        dlg.exec()
+
+    def load_serial_prefixes(self, force=False):
+        import time
+
+        now = time.time()
+
+        # Use cache if not expired and no new data
+        if not force and not self.prefix_dirty:
+            if now - self.last_prefix_load_time < self.prefix_cache_seconds:
+                print("Prefix cache hit — skipping DB")
+                return
+
+        print("Loading serial prefixes from DB...")
+
         conn = psycopg2.connect(**DB)
         cur = conn.cursor()
 
+        # FAST prefix query
         cur.execute(
             f"""
-            SELECT DISTINCT UPPER(LEFT(REGEXP_REPLACE(serial_no, '[^A-Za-z0-9]', '', 'g'), 1))
+            SELECT DISTINCT UPPER(LEFT(serial_no, 1))
             FROM {TABLE}
             WHERE serial_no IS NOT NULL
-            AND LENGTH(TRIM(serial_no)) > 0
-            AND UPPER(LEFT(REGEXP_REPLACE(serial_no, '[^A-Za-z0-9]', '', 'g'), 1)) ~ '^[A-Z]$'
-            ORDER BY UPPER(LEFT(REGEXP_REPLACE(serial_no, '[^A-Za-z0-9]', '', 'g'), 1))
-        """
+            AND serial_no <> ''
+            AND LEFT(serial_no, 1) ~* '[A-Z]'
+            ORDER BY UPPER(LEFT(serial_no, 1))
+            """
         )
+
+        rows = cur.fetchall()
 
         self.serial_prefix.clear()
         self.serial_prefix.addItem("ALL")
-
-        rows = cur.fetchall()
-        print("DEBUG PREFIXES:", rows)  # <-- debug output
 
         for (prefix,) in rows:
             if prefix:
@@ -1644,6 +1841,10 @@ class Report(QWidget):
 
         cur.close()
         conn.close()
+
+        self.last_prefix_load_time = now
+        self.prefix_dirty = False
+
 
     def on_search_text_changed(self, text):
         # restart debounce timer on each key press
@@ -1810,20 +2011,19 @@ class Report(QWidget):
             return
 
         pix = QPixmap()
-        pix.loadFromData(bytes(img))
+
+        thumb = compress_image_bytes(img)
+        pix.loadFromData(bytes(thumb if thumb else img))
 
         lbl = QLabel()
         lbl.setAlignment(Qt.AlignCenter)
-        lbl.setPixmap(pix.scaled(220, 130, Qt.KeepAspectRatio))
+        lbl.setPixmap(pix.scaled(90, 60, Qt.KeepAspectRatio))
         lbl.setCursor(Qt.PointingHandCursor)
 
-        lbl.setProperty("img_bytes", img)
-
-        # column-based title
         title_map = {
             6: "Color Image",
-            7: "Front MPI ",
-            8: "Back MPI ",
+            7: "Front MPI",
+            8: "Back MPI",
         }
         title = title_map.get(col, "Image")
 
@@ -1831,8 +2031,8 @@ class Report(QWidget):
             self.show_single_image_dialog(img_bytes, t)
 
         lbl.mousePressEvent = open_single_image
-
         self.table.setCellWidget(row, col, lbl)
+
 
     def export_excel(self):
         path, _ = QFileDialog.getSaveFileName(
@@ -1858,20 +2058,22 @@ class Report(QWidget):
 
         # Start export thread
         total_rows = count_export_rows(
-                        f, t, self.status.currentText(), unique_text, self.serial_prefix.currentText()
-                )
+            f,
+            t,
+            self.status.currentText(),
+            unique_text,
+            self.serial_prefix.currentText(),
+        )
 
         self.export_thread = HugeExcelExportThread(
-                f,
-                t,
-                self.status.currentText(),
-                unique_text,
-                self.serial_prefix.currentText(),   # ✅ pass prefix here
-                path,
-                total_rows
-)
-
-
+            f,
+            t,
+            self.status.currentText(),
+            unique_text,
+            self.serial_prefix.currentText(),  # ✅ pass prefix here
+            path,
+            total_rows,
+        )
 
         self.export_thread.progress.connect(self.on_export_progress)
         self.export_thread.done.connect(self.on_export_finished)
@@ -1915,6 +2117,8 @@ class Main(QWidget):
         super().__init__()
         self.setWindowTitle("Camera Inspection System")
         self.resize(1600, 900)
+        self.loading = LoadingOverlay(self)
+
 
         nav = QHBoxLayout()
         self.stack = QStackedWidget()
@@ -1944,9 +2148,10 @@ class Main(QWidget):
         nav.addStretch()
 
         # ---- Refresh connections ----
-        self.operator.record_saved.connect(self.report.load_serial_prefixes)
+        self.operator.record_saved.connect(lambda: setattr(self.report, "prefix_dirty", True))
         self.operator.record_saved.connect(self.report.load)
         self.operator.record_saved.connect(self.home.refresh)
+        self.report.btn_delete.clicked.connect(self.home.refresh)
 
         # ---- Layout ----
         lay = QVBoxLayout(self)
@@ -1955,20 +2160,38 @@ class Main(QWidget):
 
         # ---- Default page ----
         self.stack.setCurrentWidget(self.home)
+    def show_loading(self):
+        self.loading.show_overlay(self)
+
+    def hide_loading(self):
+        self.loading.hide()
+
 
     def go_home(self):
+        self.show_loading()
         self.operator.on_leave()
         self.stack.setCurrentWidget(self.home)
+        self.home.refresh()
+        self.hide_loading()
+
 
     def go_operator(self):
+        self.show_loading()
         self.stack.setCurrentWidget(self.operator)
         self.operator.on_enter()
+        self.hide_loading()
+
 
     def go_report(self):
+        self.show_loading()
         self.operator.on_leave()
         self.stack.setCurrentWidget(self.report)
-        self.report.load_serial_prefixes()  # refresh A–Z list
+
+        self.report.load_serial_prefixes()
         self.report.load()
+
+        self.hide_loading()
+
 
     def closeEvent(self, event):
         if self.operator.socket_thread:
