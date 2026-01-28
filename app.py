@@ -83,8 +83,6 @@ def compress_image_bytes(img_bytes, max_size=(160, 120), quality=45):
     return buf.tobytes()
 
 
-
-
 class LoadingOverlay(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -93,9 +91,7 @@ class LoadingOverlay(QWidget):
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
 
         label = QLabel("Loading...")
-        label.setStyleSheet(
-            "color:white;font-size:22px;font-weight:bold;"
-        )
+        label.setStyleSheet("color:white;font-size:22px;font-weight:bold;")
         label.setAlignment(Qt.AlignCenter)
 
         layout = QVBoxLayout(self)
@@ -287,7 +283,6 @@ def batch_serial_exists(batch, serial):
     return exists
 
 
-
 def init_db():
     conn = psycopg2.connect(**DB)
     cur = conn.cursor()
@@ -309,12 +304,32 @@ def init_db():
         )
     """
     )
+    # Create backup table
     cur.execute(
-        """
+        f"""
         CREATE TABLE IF NOT EXISTS camera_inspection_backup
-        (LIKE camera_inspection INCLUDING ALL)
+        (LIKE {TABLE} INCLUDING ALL)
         """
     )
+
+    # Add deleted_time column if not exists
+    cur.execute(
+        """
+        SELECT column_name
+        FROM information_schema.columns
+        WHERE table_name = 'camera_inspection_backup'
+        AND column_name = 'deleted_time'
+    """
+    )
+
+    if not cur.fetchone():
+        cur.execute(
+            """
+            ALTER TABLE camera_inspection_backup
+            ADD COLUMN deleted_time TIMESTAMP
+        """
+        )
+
     conn.commit()
     cur.close()
     conn.close()
@@ -325,11 +340,11 @@ def backup_and_delete_record(batch, serial):
     cur = conn.cursor()
 
     try:
-        #  Copy record into backup table
         cur.execute(
             f"""
             INSERT INTO camera_inspection_backup
-            SELECT * FROM {TABLE}
+            SELECT *, NOW()
+            FROM {TABLE}
             WHERE unique_no = %s AND serial_no = %s
             RETURNING id
             """,
@@ -341,7 +356,6 @@ def backup_and_delete_record(batch, serial):
             conn.rollback()
             return False, "Record not found"
 
-        #  Delete from main table
         cur.execute(
             f"""
             DELETE FROM {TABLE}
@@ -351,11 +365,7 @@ def backup_and_delete_record(batch, serial):
         )
 
         conn.commit()
-        return True, "Record backed up & deleted"
-
-    except Exception as e:
-        conn.rollback()
-        return False, str(e)
+        return True, "Deleted with date & time saved"
 
     finally:
         cur.close()
@@ -605,7 +615,6 @@ class TextToast(QWidget):
         self.show()
 
 
-
 class GreenToast(TextToast):
     def __init__(self, text, parent=None):
         super().__init__(text, parent)
@@ -627,7 +636,7 @@ class ImageToast(QWidget):
     def __init__(self, pixmap, parent=None):
         super().__init__(parent)
 
-        self.setWindowFlags(Qt.FramelessWindowHint )
+        self.setWindowFlags(Qt.FramelessWindowHint)
         self.setAttribute(Qt.WA_TranslucentBackground)
 
         frame = QLabel(self)
@@ -856,7 +865,6 @@ class Operator(QWidget):
             else:
                 le.textChanged.connect(lambda _, k=key: self.validate_field(k))
 
-
             lbl.hide()
             le.hide()
 
@@ -917,7 +925,6 @@ class Operator(QWidget):
             le.blockSignals(False)
 
         self.validate_field(key)
-
 
     def make_scaled_image(self, img_bytes, title):
         title_lbl = QLabel(title)
@@ -1632,7 +1639,6 @@ class Report(QWidget):
         self.prefix_cache_seconds = 30
         self.prefix_dirty = True  # mark dirty when new data added
 
-
         self.to_dt = QDateEdit(calendarPopup=True)
         self.to_dt.setDate(QDate.currentDate())
 
@@ -1769,7 +1775,6 @@ class Report(QWidget):
             lambda: serial_input.setText(serial_input.text().upper())
         )
 
-
         layout.addWidget(QLabel("Batch No"))
         layout.addWidget(batch_input)
 
@@ -1844,7 +1849,6 @@ class Report(QWidget):
 
         self.last_prefix_load_time = now
         self.prefix_dirty = False
-
 
     def on_search_text_changed(self, text):
         # restart debounce timer on each key press
@@ -2033,7 +2037,6 @@ class Report(QWidget):
         lbl.mousePressEvent = open_single_image
         self.table.setCellWidget(row, col, lbl)
 
-
     def export_excel(self):
         path, _ = QFileDialog.getSaveFileName(
             self, "Save Excel", "", "Excel Files (*.xlsx)"
@@ -2119,7 +2122,6 @@ class Main(QWidget):
         self.resize(1600, 900)
         self.loading = LoadingOverlay(self)
 
-
         nav = QHBoxLayout()
         self.stack = QStackedWidget()
 
@@ -2148,7 +2150,9 @@ class Main(QWidget):
         nav.addStretch()
 
         # ---- Refresh connections ----
-        self.operator.record_saved.connect(lambda: setattr(self.report, "prefix_dirty", True))
+        self.operator.record_saved.connect(
+            lambda: setattr(self.report, "prefix_dirty", True)
+        )
         self.operator.record_saved.connect(self.report.load)
         self.operator.record_saved.connect(self.home.refresh)
         self.report.btn_delete.clicked.connect(self.home.refresh)
@@ -2160,12 +2164,12 @@ class Main(QWidget):
 
         # ---- Default page ----
         self.stack.setCurrentWidget(self.home)
+
     def show_loading(self):
         self.loading.show_overlay(self)
 
     def hide_loading(self):
         self.loading.hide()
-
 
     def go_home(self):
         self.show_loading()
@@ -2174,13 +2178,11 @@ class Main(QWidget):
         self.home.refresh()
         self.hide_loading()
 
-
     def go_operator(self):
         self.show_loading()
         self.stack.setCurrentWidget(self.operator)
         self.operator.on_enter()
         self.hide_loading()
-
 
     def go_report(self):
         self.show_loading()
@@ -2191,7 +2193,6 @@ class Main(QWidget):
         self.report.load()
 
         self.hide_loading()
-
 
     def closeEvent(self, event):
         if self.operator.socket_thread:
