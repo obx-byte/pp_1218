@@ -11,9 +11,10 @@ import psycopg2
 from openpyxl import Workbook
 from openpyxl.drawing.image import Image as XLImage
 from openpyxl.styles import Font, PatternFill
-from PySide6.QtCore import QDate, QElapsedTimer, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QDate, QElapsedTimer, Qt, QThread, QTimer, Signal,QEvent,QPropertyAnimation
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (
+    QListView,
     QApplication,
     QComboBox,
     QDateEdit,
@@ -139,6 +140,26 @@ class ZoomableImageView(QGraphicsView):
         else:
             self.scale(0.8, 0.8)
 
+
+
+
+class SaveRecordThread(QThread):
+    finished = Signal(bool, str)
+
+    def __init__(self, data, status, img, front, back):
+        super().__init__()
+        self.data = data
+        self.status = status
+        self.img = img
+        self.front = front
+        self.back = back
+
+    def run(self):
+        try:
+            save_record(self.data, self.status, self.img, self.front, self.back)
+            self.finished.emit(True, "Saved")
+        except Exception as e:
+            self.finished.emit(False, str(e))
 
 # ================= SOCKET THREAD (ADDED) =================
 class FHVSocketThread(QThread):
@@ -1049,7 +1070,7 @@ class Operator(QWidget):
     def final_save(self, status, dlg):
         dlg.close()
 
-        #  READ DATA FIRST (IMPORTANT)
+        # READ DATA
         data = {
             "emp": clean_text(self.emp.text()),
             "wo": clean_text(self.wo.text()),
@@ -1059,32 +1080,49 @@ class Operator(QWidget):
             "unique": clean_text(self.inputs["unique"][1].text()),
         }
 
-        #  SAVE TO DATABASE
-        save_record(
-            data,
-            status,
-            self.captured_img,
-            self.front_img,
-            self.back_img,
-        )
+        # COPY IMAGES
+        captured_img = self.captured_img
+        front_img = self.front_img
+        back_img = self.back_img
 
-        #  NOW CLEAR INPUTS (SAFE)
+        # ✅ CLEAR UI IMMEDIATELY
         for _, le, _ in self.inputs.values():
             le.blockSignals(True)
             le.clear()
             le.setStyleSheet("background:white;color:black;border:1px solid #999;")
             le.blockSignals(False)
 
-        TextToast(f"{status} saved | Batch {data['unique']}", self).show_bottom()
+        TextToast(f"{status} saving...", self).show_bottom()
 
-        self.captured_img = None
-        self.duplicate_detected = False
-
-        # resume socket
+        # Resume socket immediately
         if self.socket_thread:
             self.socket_thread.resume()
 
-        self.record_saved.emit()
+        self.duplicate_detected = False
+
+        # ✅ START BACKGROUND SAVE THREAD
+        self.save_thread = SaveRecordThread(
+            data,
+            status,
+            captured_img,
+            front_img,
+            back_img,
+        )
+
+        self.save_thread.finished.connect(self.on_save_finished)
+        self.save_thread.start()
+
+        # Clear memory after starting thread
+        self.captured_img = None
+        self.front_img = None
+        self.back_img = None
+
+    def on_save_finished(self, success, msg):
+        if success:
+            GreenToast("Saved successfully", self).show_bottom()
+            self.record_saved.emit()
+        else:
+            TextToast(f"Save failed: {msg}", self).show_bottom()
 
     def retry_folder_check(self):
         exts = ("bmp", "jpg", "png")
@@ -1614,9 +1652,16 @@ class ExportToast(QWidget):
         self.adjustSize()
 
     def show_top_right(self):
-        screen = QApplication.primaryScreen().availableGeometry()
-        self.move(screen.right() - self.width() - 20, screen.top() + 20)
+        if self.parent():
+            parent_rect = self.parent().geometry()
+
+            x = parent_rect.right() - self.width() - 20
+            y = parent_rect.top() + 20
+
+            self.move(x, y)
+
         self.show()
+
 
     def update_text(self, text):
         self.label.setText(text)
@@ -1634,6 +1679,7 @@ class Report(QWidget):
         left = QHBoxLayout()
 
         self.from_dt = QDateEdit(calendarPopup=True)
+
         self.from_dt.setDate(QDate.currentDate().addDays(-30))
         self.last_prefix_load_time = 0
         self.prefix_cache_seconds = 30
@@ -1663,6 +1709,13 @@ class Report(QWidget):
         self.serial_prefix = QComboBox()
         self.serial_prefix.addItem("ALL")
         left.addWidget(self.serial_prefix)
+        self.status.setView(QListView())
+        self.serial_prefix.setView(QListView())
+
+        self.status.view().setVerticalScrollMode(QListView.ScrollPerPixel)
+        self.serial_prefix.view().setVerticalScrollMode(QListView.ScrollPerPixel)
+
+
 
         right = QHBoxLayout()
         self.btn_excel = QPushButton("Export Excel")
@@ -1704,6 +1757,31 @@ class Report(QWidget):
 
         # ---------- TABLE ----------
         self.table = QTableWidget(0, 12)
+        self.table.setMouseTracking(True)
+        self.table.viewport().installEventFilter(self)
+
+
+        self.table.setStyleSheet("""
+                QTableWidget {
+                    background: white;
+                    border: none;
+                    font-size: 13px;
+                }
+                QHeaderView::section {
+                    background: #f5f5f5;
+                    padding: 8px;
+                    border: none;
+                    font-weight: bold;
+                }
+                QTableWidget::item {
+                    padding: 6px;
+                }
+                QTableWidget::item:selected {
+                    background: #e3f2fd;
+                    color: black;
+                }
+                """)
+
         self.table.setHorizontalHeaderLabels(
             [
                 "Employee ID",
@@ -1739,10 +1817,12 @@ class Report(QWidget):
 
         # ---------- SIGNALS ----------
         self.from_dt.dateChanged.connect(self.on_filter_changed)
-        self.serial_prefix.currentIndexChanged.connect(self.on_filter_changed)
+        self.serial_prefix.activated.connect(self.on_filter_changed)
+
 
         self.to_dt.dateChanged.connect(self.on_filter_changed)
-        self.status.currentIndexChanged.connect(self.on_filter_changed)
+        self.status.activated.connect(self.on_filter_changed)
+
 
         self.search_unique.textChanged.connect(self.on_search_text_changed)
 
@@ -1753,6 +1833,28 @@ class Report(QWidget):
 
         self.load()
         self.load_serial_prefixes()
+        self.status.showPopup = lambda: self.show_popup_smooth(self.status)
+        self.serial_prefix.showPopup = lambda: self.show_popup_smooth(self.serial_prefix)
+
+
+
+
+
+    def smooth_dropdown(self, combo):
+        popup = combo.view().window()
+        popup.setWindowOpacity(0)
+
+        self.dropdown_anim = QPropertyAnimation(popup, b"windowOpacity")
+        self.dropdown_anim.setDuration(120)
+        self.dropdown_anim.setStartValue(0)
+        self.dropdown_anim.setEndValue(1)
+        self.dropdown_anim.start()
+
+    def show_popup_smooth(self, combo):
+        QComboBox.showPopup(combo)
+        self.smooth_dropdown(combo)
+
+
 
     def open_delete_dialog(self):
         dlg = QDialog(self)
@@ -1917,6 +2019,39 @@ class Report(QWidget):
         dlg.exec()
 
     # ---------- LOAD ----------
+
+    def eventFilter(self, obj, event):
+        if not hasattr(self, "table") or self.table is None:
+            return False
+
+        if obj == self.table.viewport() and event.type() == QEvent.MouseMove:
+            pos = event.position().toPoint()
+            index = self.table.indexAt(pos)
+
+
+            if index.isValid():
+                hover_row = index.row()
+
+                for r in range(self.table.rowCount()):
+                    for c in range(self.table.columnCount()):
+                        item = self.table.item(r, c)
+                        if item:
+                            # restore original row color
+                            if hasattr(item, "_orig_color"):
+                                item.setBackground(item._orig_color)
+
+                            # hover highlight
+                            if r == hover_row:
+                                item.setBackground(QColor("#e3f2fd"))
+
+        return super().eventFilter(obj, event)
+
+
+
+
+
+
+
     def load(self):
         self.table.setRowCount(0)
 
@@ -1948,36 +2083,80 @@ class Report(QWidget):
             self.table.show()
             self.no_data_label.hide()
 
+        search_text = self.search_unique.text().strip().lower()
+
         for r in rows:
             row = self.table.rowCount()
             self.table.insertRow(row)
-            self.table.setRowHeight(row, 150)
+            self.table.setRowHeight(row, 140)
+
+            is_ok = (r[9] == "OK")
+            row_bg = QColor("#e8f5e9") if is_ok else QColor("#ffebee")
 
             # TEXT COLUMNS
             for c in range(6):
-                self.table.setItem(row, c, QTableWidgetItem(str(r[c])))
+                text = str(r[c])
+                item = QTableWidgetItem(text)
 
-            # STATUS
-            status_item = QTableWidgetItem(r[9])
-            status_item.setTextAlignment(Qt.AlignCenter)
-            status_item.setForeground(
-                QColor("green") if r[9] == "OK" else QColor("red")
+                item.setBackground(row_bg)
+                item._orig_color = row_bg
+
+                # Highlight search match
+                if search_text and search_text in text.lower():
+                    item.setBackground(QColor("#fff59d"))
+
+                self.table.setItem(row, c, item)
+
+            # STATUS BADGE
+            status_lbl = QLabel(r[9])
+            status_lbl.setAlignment(Qt.AlignCenter)
+
+            status_lbl.setStyleSheet(
+                """
+                QLabel {
+                    background:%s;
+                    color:white;
+                    padding:4px 14px;
+                    border-radius:12px;
+                    font-weight:bold;
+                }
+                """ % ("#2e7d32" if is_ok else "#c62828")
             )
-            self.table.setItem(row, 9, status_item)
+
+            self.table.setCellWidget(row, 9, status_lbl)
 
             # DATE & TIME
             if r[10]:
-                self.table.setItem(
-                    row, 10, QTableWidgetItem(r[10].strftime("%Y-%m-%d"))
-                )
-                self.table.setItem(
-                    row, 11, QTableWidgetItem(r[10].strftime("%H:%M:%S"))
-                )
+                date_item = QTableWidgetItem(r[10].strftime("%Y-%m-%d"))
+                time_item = QTableWidgetItem(r[10].strftime("%H:%M:%S"))
+
+                date_item.setBackground(row_bg)
+                time_item.setBackground(row_bg)
+
+                date_item._orig_color = row_bg
+                time_item._orig_color = row_bg
+
+                self.table.setItem(row, 10, date_item)
+                self.table.setItem(row, 11, time_item)
 
             # IMAGES
             self._set_image(row, 6, r[6])
             self._set_image(row, 7, r[7])
             self._set_image(row, 8, r[8])
+        from PySide6.QtWidgets import QGraphicsOpacityEffect
+        from PySide6.QtCore import QPropertyAnimation
+
+        self.fade_effect = QGraphicsOpacityEffect(self.table)
+        self.table.setGraphicsEffect(self.fade_effect)
+
+        self.fade_anim = QPropertyAnimation(self.fade_effect, b"opacity")
+        self.fade_anim.setDuration(300)
+        self.fade_anim.setStartValue(0)
+        self.fade_anim.setEndValue(1)
+        self.fade_anim.start()
+
+
+
 
         total_pages = max(1, (self.total_rows + self.page_size - 1) // self.page_size)
         self.page_lbl.setText(f"Page {self.current_page} / {total_pages}")
