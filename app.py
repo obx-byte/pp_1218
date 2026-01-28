@@ -1017,9 +1017,9 @@ class Operator(QWidget):
         dlg.setWindowTitle("Inspection Result")
 
         #  TABLET SIZE (AUTO)
-        screen = QApplication.primaryScreen().availableGeometry()
-        dlg.resize(min(1000, screen.width() - 100), min(650, screen.height() - 100))
-        dlg.setSizeGripEnabled(True)
+        dlg.resize(900, 520)   # normal window size
+        dlg.setMinimumSize(600, 400)
+
 
         main = QVBoxLayout(dlg)
 
@@ -1045,7 +1045,6 @@ class Operator(QWidget):
 
         btn_ok = QPushButton("OK")
         btn_ng = QPushButton("NOT OK")
-
 
         btn_ok.setStyleSheet(
             "background:#2e7d32;color:white;font-size:15px;font-weight:bold;"
@@ -1293,7 +1292,6 @@ class Operator(QWidget):
 
         if len(msg) < 3:
             print("INVALID DATA:", msg)
-            return
 
         # ---------- SPLIT LOGIC ----------
         part_no = msg[-3:].upper()  # FORCE UPPERCASE PART NO
@@ -1536,7 +1534,6 @@ class Operator(QWidget):
             self.socket_thread.resume()
 
         TextToast("New user ready — Scan next gear", self).show_bottom()
-
 
     def all_fields_valid(self):
         for _, le, ln in self.inputs.values():
@@ -2015,7 +2012,6 @@ class Report(QWidget):
             view = ZoomableImageView(pix)
             view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
-
             vbox = QVBoxLayout()
             title_lbl = QLabel(title)
             title_lbl.setAlignment(Qt.AlignCenter)
@@ -2039,13 +2035,11 @@ class Report(QWidget):
         dlg.setWindowTitle(title)
         dlg.setMinimumSize(300, 300)
 
-
         pix = QPixmap()
         pix.loadFromData(bytes(img_bytes))
 
         view = ZoomableImageView(pix)
         view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-
 
         lay = QVBoxLayout(dlg)
         title_lbl = QLabel(title)
@@ -2310,7 +2304,6 @@ class Report(QWidget):
         dlg = QDialog(self)
         dlg.setWindowTitle("Image View")
 
-
         pix = QPixmap()
         pix.loadFromData(bytes(img_bytes))
 
@@ -2332,7 +2325,6 @@ class Main(QWidget):
         self.resize(1200, 800)
 
         self.loading = LoadingOverlay(self)
-
 
         nav = QHBoxLayout()
         self.stack = QStackedWidget()
@@ -2375,7 +2367,6 @@ class Main(QWidget):
         lay.addWidget(self.stack)
         lay.setStretch(0, 0)  # navbar small
         lay.setStretch(1, 1)  # content grows
-
 
         # ---- Default page ----
         self.stack.setCurrentWidget(self.home)
